@@ -5,9 +5,10 @@ import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.dummy import DummyRegressor
 from sklearn.linear_model import LinearRegression
+from sklearn.model_selection import LeaveOneGroupOut, cross_val_predict
 from sklearn.metrics import mean_absolute_error, r2_score, root_mean_squared_error
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, StandardScaler
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
 RAW_PATH = DATA_DIR / "climate_change_dataset.csv"
@@ -17,16 +18,15 @@ TARGET = "Avg Temperature (°C)"
 NUMERIC_FEATURES = [
     "Year",
     "CO2 Emissions (Tons/Capita)",
-    "Sea Level Rise (mm)",
     "Rainfall (mm)",
     "Population",
     "Renewable Energy (%)",
-    "Extreme Weather Events",
     "Forest Area (%)",
 ]
+LATITUDE = "Latitude"
 CATEGORICAL_FEATURES = ["Country"]
-FEATURES = NUMERIC_FEATURES + CATEGORICAL_FEATURES
-COLUMNS = ["Year", "Country", TARGET, *NUMERIC_FEATURES[1:]]
+FEATURES = NUMERIC_FEATURES + [LATITUDE] + CATEGORICAL_FEATURES
+COLUMNS = ["Year", "Country", TARGET, *NUMERIC_FEATURES[1:], LATITUDE]
 SPLIT_YEAR = 2018
 
 MISSING_TOKENS = ["", "NA", "N/A", "na", "n/a", "NULL", "null", "None", "none", "-"]
@@ -37,7 +37,7 @@ VALID_RANGES = {
     "CO2 Emissions (Tons/Capita)": (0, np.inf),
     "Renewable Energy (%)": (0, 100),
     "Forest Area (%)": (0, 100),
-    "Extreme Weather Events": (0, np.inf),
+    "Latitude": (-90, 90),
 }
 
 
@@ -101,13 +101,17 @@ def split_by_year(data, split_year=SPLIT_YEAR):
     return data.loc[is_train].copy(), data.loc[~is_train].copy()
 
 
-def build_model():
-    preprocessing = ColumnTransformer(
-        [
-            ("num", StandardScaler(), NUMERIC_FEATURES),
-            ("cat", OneHotEncoder(handle_unknown="ignore", sparse_output=False), CATEGORICAL_FEATURES),
-        ]
-    )
+def build_model(use_country=True):
+    transformers = [
+        ("num", StandardScaler(), NUMERIC_FEATURES),
+        # Distance from the equator drives temperature in both hemispheres.
+        ("lat", Pipeline([("abs", FunctionTransformer(np.abs, feature_names_out="one-to-one")), ("scale", StandardScaler())]), [LATITUDE]),
+    ]
+    if use_country:
+        transformers.append(
+            ("cat", OneHotEncoder(handle_unknown="ignore", sparse_output=False), CATEGORICAL_FEATURES)
+        )
+    preprocessing = ColumnTransformer(transformers)
     return Pipeline([("preprocess", preprocessing), ("regress", LinearRegression())])
 
 
@@ -123,6 +127,7 @@ def fit_and_evaluate(data, split_year=SPLIT_YEAR):
     train, test = split_by_year(data, split_year)
     models = {
         "Linear regression": build_model(),
+        "Linear regression, no country": build_model(use_country=False),
         "Training-mean baseline": DummyRegressor(strategy="mean"),
     }
     results = {}
@@ -138,3 +143,18 @@ def eta_squared(data, group=CATEGORICAL_FEATURES[0], value=TARGET):
     between = (groups.count() * (groups.mean() - overall) ** 2).sum()
     total = ((data[value] - overall) ** 2).sum()
     return between / total
+
+
+def leave_one_country_out(data):
+    """Score each model on countries it never saw during training."""
+    models = {
+        "Linear regression, no country": build_model(use_country=False),
+        "Training-mean baseline": DummyRegressor(strategy="mean"),
+    }
+    results = {}
+    for name, model in models.items():
+        predicted = cross_val_predict(
+            model, data[FEATURES], data[TARGET], groups=data["Country"], cv=LeaveOneGroupOut()
+        )
+        results[name] = regression_metrics(data[TARGET], predicted)
+    return pd.DataFrame(results).T.rename_axis("Model")

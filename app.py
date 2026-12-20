@@ -4,6 +4,7 @@ import streamlit as st
 
 from climate import (
     FEATURES,
+    LATITUDE,
     NUMERIC_FEATURES,
     SPLIT_YEAR,
     TARGET,
@@ -13,7 +14,7 @@ from climate import (
 )
 
 ACCENT = "#087E83"
-INTEGER_INPUTS = {"Year", "Rainfall (mm)", "Population", "Extreme Weather Events"}
+INTEGER_INPUTS = {"Year", "Population"}
 LABELS = {"CO2 Emissions (Tons/Capita)": "CO₂ emissions (tons per capita)"}
 
 
@@ -38,18 +39,18 @@ def show_eda(data):
     )
 
     first_year, last_year = int(data["Year"].min()), int(data["Year"].max())
-    repeated = data.duplicated(["Country", "Year"], keep=False).sum()
     observations, countries, coverage = st.columns(3)
     observations.metric("Observations", f"{len(data):,}")
     countries.metric("Countries", data["Country"].nunique())
     coverage.metric("Years covered", f"{first_year}–{last_year}")
     st.caption(
         f"The cleaned data contain {data.isna().sum().sum():,} missing values and "
-        f"{data.duplicated().sum():,} exact duplicate rows. {repeated:,} observations "
-        "share a country and year with another row. Charts summarize recorded rows."
+        f"{data.duplicated().sum():,} exact duplicate rows. Each row is one country-year: "
+        "ERA5 temperature and rainfall, Global Carbon Project CO₂, Energy Institute "
+        "renewables, FAO forest area, and the country's centroid latitude."
     )
 
-    st.subheader("Temperatures overlap across countries")
+    st.subheader("Country sets the temperature")
     country = (
         data.groupby("Country")[TARGET]
         .agg(Observations="size", Mean="mean", Median="median", SD="std")
@@ -58,7 +59,7 @@ def show_eda(data):
     st.write(
         f"Country means range from {country['Mean'].iloc[-1]:.2f} °C ({country.index[-1]}) "
         f"to {country['Mean'].iloc[0]:.2f} °C ({country.index[0]}). "
-        "Temperatures vary much more within each country than the means vary across countries."
+        "Year-to-year variation within a country is small next to the gaps between countries."
     )
     boxes = alt.Chart(data).mark_boxplot(color=ACCENT, size=13).encode(
         x=alt.X(field=TARGET, type="quantitative", title="Recorded average temperature (°C)",
@@ -71,7 +72,7 @@ def show_eda(data):
             "Mean": "Mean (°C)", "Median": "Median (°C)", "SD": "SD (°C)",
         }).round(2))
 
-    st.subheader("Annual averages fluctuate")
+    st.subheader("Annual averages over time")
     chosen = st.selectbox("Country filter", ["All countries", *sorted(data["Country"].unique())])
     selected = data if chosen == "All countries" else data.loc[data["Country"] == chosen]
     annual = (
@@ -96,8 +97,8 @@ def show_eda(data):
             hide_index=True,
         )
 
-    st.subheader("Numerical predictors have weak correlations with temperature")
-    numeric = data[NUMERIC_FEATURES + [TARGET]]
+    st.subheader("How predictors correlate with temperature")
+    numeric = data[NUMERIC_FEATURES + [TARGET]].assign(**{"Distance from equator (° latitude)": data[LATITUDE].abs()})
     correlations = pd.DataFrame({
         "Pearson r": numeric.corr()[TARGET].drop(TARGET),
         "Spearman ρ": numeric.corr(method="spearman")[TARGET].drop(TARGET),
@@ -107,8 +108,8 @@ def show_eda(data):
     )
     st.write(
         f"{correlations.index[0]} has the largest absolute Pearson correlation "
-        f"({correlations['Pearson r'].iloc[0]:.4f}). Values this close to zero indicate "
-        "weak pairwise linear associations in this dataset."
+        f"({correlations['Pearson r'].iloc[0]:.2f}). Places farther from the equator are colder, "
+        "and these pairwise correlations are across countries, so they are not causal effects."
     )
     bars = alt.Chart(correlations.reset_index()).mark_bar(color=ACCENT).encode(
         x=alt.X("Pearson r:Q", scale=alt.Scale(domain=[-1, 1])),
@@ -124,7 +125,7 @@ def show_prediction(data):
     model, results = get_model(data)
     train, test = split_by_year(data)
     example = test.iloc[0]
-    st.write("Edit the nine inputs and submit the form to estimate average temperature in °C.")
+    st.write("Edit the inputs and submit the form to estimate average temperature in °C.")
     st.caption("The form starts with predictor values from one held-out observation.")
 
     with st.form("temperature_inputs"):
@@ -133,12 +134,12 @@ def show_prediction(data):
         values = {"Country": columns[0].selectbox(
             "Country", countries, index=countries.index(example["Country"])
         )}
-        for position, feature in enumerate(NUMERIC_FEATURES, start=1):
+        for position, feature in enumerate(NUMERIC_FEATURES + [LATITUDE], start=1):
             cast = int if feature in INTEGER_INPUTS else float
             values[feature] = columns[position % 2].number_input(
                 LABELS.get(feature, feature),
-                min_value=cast(data[feature].min()),
-                max_value=cast(data[feature].max()),
+                min_value=-90.0 if feature == LATITUDE else cast(data[feature].min()),
+                max_value=90.0 if feature == LATITUDE else cast(data[feature].max()),
                 value=cast(example[feature]),
                 step=1 if cast is int else 0.1,
             )
@@ -155,11 +156,12 @@ def show_prediction(data):
         f"{len(test):,} held-out observations from {int(test['Year'].min())}–{int(test['Year'].max())}."
     )
     st.dataframe(results.round(3), hide_index=True)
-    mae, baseline_mae = results["MAE (°C)"]
-    st.warning(
-        f"Held-out mean absolute error was {mae:.2f} °C for the regression and "
-        f"{baseline_mae:.2f} °C for the training-mean baseline, so the model does not beat "
-        "a constant guess. Treat predictions as a demonstration, not a forecast."
+    mae, no_country_mae, baseline_mae = results["MAE (°C)"]
+    st.info(
+        f"Held-out mean absolute error was {mae:.2f} °C for the full regression, "
+        f"{no_country_mae:.2f} °C without the country label, and {baseline_mae:.2f} °C for "
+        "the training-mean baseline. Most accuracy comes from knowing the country; on "
+        "countries the model has never seen, it is far less reliable."
     )
 
 

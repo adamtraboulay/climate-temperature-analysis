@@ -44,7 +44,8 @@ def test_clean_rejects_missing_columns():
 
 
 def test_data_quality(data):
-    assert len(data) == 1000
+    assert len(data) == 360
+    assert not data.duplicated(["Country", "Year"]).any()
     assert data.isna().sum().sum() == 0
     assert climate.out_of_range_counts(data).sum() == 0
 
@@ -58,10 +59,16 @@ def test_split_keeps_country_years_apart(data):
 
 def test_reported_results_are_reproducible(data):
     models, results = climate.fit_and_evaluate(data)
-    assert results.loc["Linear regression", "MAE (°C)"] == pytest.approx(7.321, abs=1e-3)
-    assert results.loc["Training-mean baseline", "MAE (°C)"] == pytest.approx(7.228, abs=1e-3)
-    assert results.loc["Linear regression", "R²"] < 0
-    assert climate.eta_squared(data) == pytest.approx(0.0074, abs=1e-4)
+    assert results.loc["Linear regression", "MAE (°C)"] == pytest.approx(0.360, abs=1e-3)
+    assert results.loc["Linear regression, no country", "MAE (°C)"] == pytest.approx(2.650, abs=1e-3)
+    assert results.loc["Training-mean baseline", "MAE (°C)"] == pytest.approx(7.178, abs=1e-3)
+    assert climate.eta_squared(data) == pytest.approx(0.9971, abs=1e-4)
+
+
+def test_unseen_country_results(data):
+    results = climate.leave_one_country_out(data)
+    assert results.loc["Linear regression, no country", "R²"] == pytest.approx(0.223, abs=1e-3)
+    assert results.loc["Training-mean baseline", "R²"] < 0
 
 
 def test_prediction_is_finite_for_unseen_country(data):
